@@ -6806,8 +6806,8 @@ var require_dist = __commonJS({
 
 // src/index.ts
 import { fileURLToPath } from "url";
-import { join, dirname, basename as basename2, normalize as normalize2 } from "path";
-import { existsSync as existsSync2, readdirSync, readFileSync as readFileSync2, writeFileSync, copyFileSync, unlinkSync, mkdirSync, renameSync } from "fs";
+import { join as join2, dirname, basename as basename2, normalize as normalize2 } from "path";
+import { existsSync as existsSync3, readdirSync as readdirSync2, readFileSync as readFileSync3, writeFileSync as writeFileSync2, copyFileSync, unlinkSync, mkdirSync, renameSync } from "fs";
 import { spawn, execFile } from "child_process";
 import { promisify } from "util";
 import { createConnection } from "net";
@@ -21356,6 +21356,81 @@ function indentLines(text, spaces) {
   return text.split("\n").map((line) => line.length === 0 ? line : pad + line).join("\n");
 }
 
+// src/uid-guard.ts
+import { existsSync as existsSync2, readdirSync, readFileSync as readFileSync2, writeFileSync } from "fs";
+import { join } from "path";
+var UID_SUFFIX = ".uid";
+var IMPORT_SUFFIX = ".import";
+var IMPORT_UID_LINE = /^uid="(uid:\/\/[^"]*)"\s*$/m;
+var SKIPPED_DIRECTORIES = /* @__PURE__ */ new Set(["bin", "obj"]);
+function isUidSidecar(path) {
+  return path.endsWith(UID_SUFFIX) || path.endsWith(IMPORT_SUFFIX);
+}
+function sidecarSource(path) {
+  const suffix = path.endsWith(UID_SUFFIX) ? UID_SUFFIX : IMPORT_SUFFIX;
+  return path.slice(0, -suffix.length);
+}
+function readSidecarUid(path, content) {
+  if (path.endsWith(UID_SUFFIX)) {
+    const value = content.trim();
+    return value.length > 0 ? value : null;
+  }
+  const match = IMPORT_UID_LINE.exec(content);
+  return match ? match[1] : null;
+}
+function snapshotUids(projectPath) {
+  const snapshot = /* @__PURE__ */ new Map();
+  collectSidecars(projectPath, "", snapshot);
+  return snapshot;
+}
+function collectSidecars(projectPath, relativeDirectory, snapshot) {
+  let entries;
+  try {
+    entries = readdirSync(join(projectPath, relativeDirectory), { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    const relativePath = relativeDirectory ? `${relativeDirectory}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) {
+      if (entry.name.startsWith(".") || SKIPPED_DIRECTORIES.has(entry.name)) continue;
+      collectSidecars(projectPath, relativePath, snapshot);
+      continue;
+    }
+    if (!entry.isFile() || !isUidSidecar(entry.name)) continue;
+    try {
+      const content = readFileSync2(join(projectPath, relativePath), "utf8");
+      snapshot.set(relativePath, { uid: readSidecarUid(relativePath, content), content });
+    } catch {
+    }
+  }
+}
+function restoreUids(projectPath, before) {
+  const after = snapshotUids(projectPath);
+  const report = { created: [], restored: [] };
+  for (const [path, old] of before) {
+    if (old.uid === null) continue;
+    if (after.get(path)?.uid === old.uid) continue;
+    if (!existsSync2(join(projectPath, sidecarSource(path)))) continue;
+    writeFileSync(join(projectPath, path), old.content);
+    report.restored.push(path);
+  }
+  for (const path of after.keys()) {
+    if (!before.has(path)) report.created.push(path);
+  }
+  report.created.sort();
+  report.restored.sort();
+  return report;
+}
+async function guardUids(projectPath, run, onReport) {
+  const before = snapshotUids(projectPath);
+  try {
+    return await run();
+  } finally {
+    onReport(restoreUids(projectPath, before));
+  }
+}
+
 // src/index.ts
 var DEBUG_MODE = process.env.DEBUG === "true";
 var GODOT_DEBUG_MODE = true;
@@ -21410,8 +21485,8 @@ var GodotServer = class {
         this.logDebug(`Custom Godot path provided (pre-validation skipped): ${this.godotPath}`);
       }
     }
-    this.operationsScriptPath = join(__dirname, "scripts", "godot_operations.gd");
-    this.interactionScriptPath = join(__dirname, "scripts", "mcp_interaction_server.gd");
+    this.operationsScriptPath = join2(__dirname, "scripts", "godot_operations.gd");
+    this.interactionScriptPath = join2(__dirname, "scripts", "mcp_interaction_server.gd");
     if (debugMode) console.error(`[DEBUG] Operations script path: ${this.operationsScriptPath}`);
     this.toolFilter = ToolFilter.load();
     this.server = new Server(
@@ -21451,7 +21526,7 @@ var GodotServer = class {
   isValidGodotPathSync(path) {
     try {
       this.logDebug(`Quick-validating Godot path: ${path}`);
-      return path === "godot" || existsSync2(path);
+      return path === "godot" || existsSync3(path);
     } catch (error2) {
       this.logDebug(`Invalid Godot path: ${path}, error: ${error2}`);
       return false;
@@ -21466,7 +21541,7 @@ var GodotServer = class {
     }
     try {
       this.logDebug(`Validating Godot path: ${path}`);
-      if (path !== "godot" && !existsSync2(path)) {
+      if (path !== "godot" && !existsSync3(path)) {
         this.logDebug(`Path does not exist: ${path}`);
         this.validatedPaths.set(path, false);
         return false;
@@ -21586,7 +21661,7 @@ var GodotServer = class {
     const destScript = projectFilePath(projectPath, "mcp_interaction_server.gd");
     copyFileSync(this.interactionScriptPath, destScript);
     this.logDebug(`Copied interaction server script to ${destScript}`);
-    let content = readFileSync2(projectFile, "utf8");
+    let content = readFileSync3(projectFile, "utf8");
     const autoloadLine = `${this.AUTOLOAD_NAME}="*res://mcp_interaction_server.gd"`;
     const updatedContent = addGodotIniSectionLine(
       content,
@@ -21599,7 +21674,7 @@ var GodotServer = class {
       return;
     }
     content = updatedContent;
-    writeFileSync(projectFile, content, "utf8");
+    writeFileSync2(projectFile, content, "utf8");
     this.logDebug(`Injected ${this.AUTOLOAD_NAME} autoload into project.godot`);
   }
   /**
@@ -21608,18 +21683,18 @@ var GodotServer = class {
   removeInteractionServer(projectPath) {
     const projectFile = projectGodotFile(projectPath);
     const destScript = projectFilePath(projectPath, "mcp_interaction_server.gd");
-    if (existsSync2(projectFile)) {
-      let content = readFileSync2(projectFile, "utf8");
+    if (existsSync3(projectFile)) {
+      let content = readFileSync3(projectFile, "utf8");
       content = removeGodotIniSectionLine(content, "autoload", this.AUTOLOAD_NAME);
-      writeFileSync(projectFile, content, "utf8");
+      writeFileSync2(projectFile, content, "utf8");
       this.logDebug("Removed interaction server autoload from project.godot");
     }
-    if (existsSync2(destScript)) {
+    if (existsSync3(destScript)) {
       unlinkSync(destScript);
       this.logDebug("Deleted interaction server script from project");
     }
     const uidFile = destScript + ".uid";
-    if (existsSync2(uidFile)) {
+    if (existsSync3(uidFile)) {
       unlinkSync(uidFile);
       this.logDebug("Deleted interaction server .uid file");
     }
@@ -21870,7 +21945,7 @@ var GodotServer = class {
     if (!projectPath) return createErrorResponse("projectPath is required.");
     if (!validateProjectPath(projectPath)) return createErrorResponse("Invalid path.");
     const projectFile = projectGodotFile(projectPath);
-    if (!existsSync2(projectFile)) return createErrorResponse(`Not a valid Godot project: ${projectPath}`);
+    if (!existsSync3(projectFile)) return createErrorResponse(`Not a valid Godot project: ${projectPath}`);
     try {
       const { stdout, stderr } = await this.executeOperation(operation, params, projectPath);
       if (stderr && stderr.includes("Failed to")) return createErrorResponse(`${operation} failed: ${stderr}`);
@@ -21939,7 +22014,7 @@ Output: ${stdout}` }] };
    */
   async getProjectStructure(projectPath) {
     try {
-      const entries = readdirSync(projectPath, { withFileTypes: true });
+      const entries = readdirSync2(projectPath, { withFileTypes: true });
       const structure = {
         scenes: [],
         scripts: [],
@@ -21980,19 +22055,19 @@ Output: ${stdout}` }] };
     const fsDir = toWslProjectPath(directory);
     try {
       const projectFile = projectGodotFile(directory);
-      if (existsSync2(projectFile)) {
+      if (existsSync3(projectFile)) {
         projects.push({
           path: fsDir,
           name: basename2(fsDir)
         });
       }
       if (!recursive) {
-        const entries = readdirSync(fsDir, { withFileTypes: true });
+        const entries = readdirSync2(fsDir, { withFileTypes: true });
         for (const entry of entries) {
           if (entry.isDirectory()) {
-            const subdir = join(fsDir, entry.name);
+            const subdir = join2(fsDir, entry.name);
             const projectFile2 = projectGodotFile(subdir);
-            if (existsSync2(projectFile2)) {
+            if (existsSync3(projectFile2)) {
               projects.push({
                 path: subdir,
                 name: entry.name
@@ -22001,15 +22076,15 @@ Output: ${stdout}` }] };
           }
         }
       } else {
-        const entries = readdirSync(fsDir, { withFileTypes: true });
+        const entries = readdirSync2(fsDir, { withFileTypes: true });
         for (const entry of entries) {
           if (entry.isDirectory()) {
-            const subdir = join(fsDir, entry.name);
+            const subdir = join2(fsDir, entry.name);
             if (entry.name.startsWith(".")) {
               continue;
             }
             const projectFile2 = projectGodotFile(subdir);
-            if (existsSync2(projectFile2)) {
+            if (existsSync3(projectFile2)) {
               projects.push({
                 path: subdir,
                 name: entry.name
@@ -22048,7 +22123,7 @@ Output: ${stdout}` }] };
       },
       {
         name: "build_project",
-        description: "Headless editor pass that builds C# solutions and regenerates .uid files",
+        description: "Headless editor pass: builds C#, writes new .uid files, keeps existing UIDs",
         tags: ["editor", "csharp"],
         inputSchema: {
           type: "object",
@@ -25019,7 +25094,7 @@ Output: ${stdout}` }] };
         }
       }
       const projectFile = projectGodotFile(args.projectPath);
-      if (!existsSync2(projectFile)) {
+      if (!existsSync3(projectFile)) {
         return createErrorResponse(
           `Not a valid Godot project: ${args.projectPath}`
         );
@@ -25049,20 +25124,22 @@ Output: ${stdout}` }] };
   /**
    * Handle the build_project tool — headless editor run that builds C# solutions
    * and (as a side effect of the editor startup) re-imports the project, which
-   * regenerates .uid sidecars for newly added scripts. Runs to completion and
-   * returns captured stdout/stderr.
+   * writes .uid sidecars for newly added scripts. The run is bracketed by
+   * guardUids, so a UID the project already has cannot change. Runs to
+   * completion and returns the build issues plus the sidecars created/restored.
    */
   async handleBuildProject(args) {
     args = normalizeParameters(args);
     if (!args.projectPath) return createErrorResponse("Project path is required");
     if (!validateProjectPath(args.projectPath)) return createErrorResponse("Invalid project path");
+    let uids;
     try {
       if (!this.godotPath) {
         await this.detectGodotPath();
         if (!this.godotPath) return createErrorResponse("Could not find a valid Godot executable path");
       }
       const projectFile = projectGodotFile(args.projectPath);
-      if (!existsSync2(projectFile)) {
+      if (!existsSync3(projectFile)) {
         return createErrorResponse(`Not a valid Godot project: ${args.projectPath}`);
       }
       const cmdArgs = [
@@ -25074,17 +25151,24 @@ Output: ${stdout}` }] };
         this.godotSpawnPath(args.projectPath)
       ];
       this.logDebug(`Building Godot project: ${this.godotPath} ${cmdArgs.join(" ")}`);
-      const { stdout, stderr } = await execFileAsync(this.godotPath, cmdArgs, {
-        timeout: 3e5,
-        maxBuffer: 16 * 1024 * 1024
-      });
+      const { stdout, stderr } = await guardUids(
+        dirname(projectFile),
+        () => execFileAsync(this.godotPath, cmdArgs, {
+          timeout: 3e5,
+          maxBuffer: 16 * 1024 * 1024
+        }),
+        (report) => {
+          uids = report;
+        }
+      );
       return {
         content: [
           {
             type: "text",
             text: JSON.stringify({
               message: "Build completed",
-              issues: summarizeBuildOutput(stdout, stderr)
+              issues: summarizeBuildOutput(stdout, stderr),
+              uids
             }, null, 2)
           }
         ]
@@ -25094,10 +25178,12 @@ Output: ${stdout}` }] };
       const stderr = typeof error2?.stderr === "string" ? error2.stderr : "";
       const msg = error2 instanceof Error ? error2.message : "Unknown error";
       const issues = summarizeBuildOutput(stdout, stderr);
+      const restored = uids?.restored.length ? `
+UIDs put back: ${uids.restored.join(", ")}` : "";
       return createErrorResponse(
         `Build failed: ${msg}
 ${issues.length ? issues.join("\n") : `--- stdout tail ---
-${stdout.slice(-4e3)}`}`
+${stdout.slice(-4e3)}`}${restored}`
       );
     }
   }
@@ -25119,7 +25205,7 @@ ${stdout.slice(-4e3)}`}`
     }
     try {
       const projectFile = projectGodotFile(args.projectPath);
-      if (!existsSync2(projectFile)) {
+      if (!existsSync3(projectFile)) {
         return createErrorResponse(
           `Not a valid Godot project: ${args.projectPath}`
         );
@@ -25310,7 +25396,7 @@ ${stdout.slice(-4e3)}`}`
     }
     try {
       this.logDebug(`Listing Godot projects in directory: ${args.directory}`);
-      if (!existsSync2(toWslProjectPath(args.directory))) {
+      if (!existsSync3(toWslProjectPath(args.directory))) {
         return createErrorResponse(
           `Directory does not exist: ${args.directory}`
         );
@@ -25346,9 +25432,9 @@ ${stdout.slice(-4e3)}`}`
           other: 0
         };
         const scanDirectory = (currentPath) => {
-          const entries = readdirSync(currentPath, { withFileTypes: true });
+          const entries = readdirSync2(currentPath, { withFileTypes: true });
           for (const entry of entries) {
-            const entryPath = join(currentPath, entry.name);
+            const entryPath = join2(currentPath, entry.name);
             if (entry.name.startsWith(".")) {
               continue;
             }
@@ -25407,7 +25493,7 @@ ${stdout.slice(-4e3)}`}`
         }
       }
       const projectFile = projectGodotFile(args.projectPath);
-      if (!existsSync2(projectFile)) {
+      if (!existsSync3(projectFile)) {
         return createErrorResponse(
           `Not a valid Godot project: ${args.projectPath}`
         );
@@ -25418,7 +25504,7 @@ ${stdout.slice(-4e3)}`}`
       const projectStructure = await this.getProjectStructureAsync(args.projectPath);
       let projectName = basename2(args.projectPath);
       try {
-        const projectFileContent = readFileSync2(projectFile, "utf8");
+        const projectFileContent = readFileSync3(projectFile, "utf8");
         const configNameMatch = projectFileContent.match(/config\/name="([^"]+)"/);
         if (configNameMatch && configNameMatch[1]) {
           projectName = configNameMatch[1];
@@ -25467,7 +25553,7 @@ ${stdout.slice(-4e3)}`}`
     }
     try {
       const projectFile = projectGodotFile(args.projectPath);
-      if (!existsSync2(projectFile)) {
+      if (!existsSync3(projectFile)) {
         return createErrorResponse(
           `Not a valid Godot project: ${args.projectPath}`
         );
@@ -25515,13 +25601,13 @@ Output: ${stdout}`
     }
     try {
       const projectFile = projectGodotFile(args.projectPath);
-      if (!existsSync2(projectFile)) {
+      if (!existsSync3(projectFile)) {
         return createErrorResponse(
           `Not a valid Godot project: ${args.projectPath}`
         );
       }
       const scenePath = projectFilePath(args.projectPath, args.scenePath);
-      if (!existsSync2(scenePath)) {
+      if (!existsSync3(scenePath)) {
         return createErrorResponse(
           `Scene file does not exist: ${args.scenePath}`
         );
@@ -25576,19 +25662,19 @@ Output: ${stdout}`
     }
     try {
       const projectFile = projectGodotFile(args.projectPath);
-      if (!existsSync2(projectFile)) {
+      if (!existsSync3(projectFile)) {
         return createErrorResponse(
           `Not a valid Godot project: ${args.projectPath}`
         );
       }
       const scenePath = projectFilePath(args.projectPath, args.scenePath);
-      if (!existsSync2(scenePath)) {
+      if (!existsSync3(scenePath)) {
         return createErrorResponse(
           `Scene file does not exist: ${args.scenePath}`
         );
       }
       const texturePath = projectFilePath(args.projectPath, args.texturePath);
-      if (!existsSync2(texturePath)) {
+      if (!existsSync3(texturePath)) {
         return createErrorResponse(
           `Texture file does not exist: ${args.texturePath}`
         );
@@ -25637,13 +25723,13 @@ Output: ${stdout}`
     }
     try {
       const projectFile = projectGodotFile(args.projectPath);
-      if (!existsSync2(projectFile)) {
+      if (!existsSync3(projectFile)) {
         return createErrorResponse(
           `Not a valid Godot project: ${args.projectPath}`
         );
       }
       const scenePath = projectFilePath(args.projectPath, args.scenePath);
-      if (!existsSync2(scenePath)) {
+      if (!existsSync3(scenePath)) {
         return createErrorResponse(
           `Scene file does not exist: ${args.scenePath}`
         );
@@ -25699,13 +25785,13 @@ Output: ${stdout}`
     }
     try {
       const projectFile = projectGodotFile(args.projectPath);
-      if (!existsSync2(projectFile)) {
+      if (!existsSync3(projectFile)) {
         return createErrorResponse(
           `Not a valid Godot project: ${args.projectPath}`
         );
       }
       const scenePath = projectFilePath(args.projectPath, args.scenePath);
-      if (!existsSync2(scenePath)) {
+      if (!existsSync3(scenePath)) {
         return createErrorResponse(
           `Scene file does not exist: ${args.scenePath}`
         );
@@ -25786,13 +25872,13 @@ Output: ${stdout}`
         }
       }
       const projectFile = projectGodotFile(args.projectPath);
-      if (!existsSync2(projectFile)) {
+      if (!existsSync3(projectFile)) {
         return createErrorResponse(
           `Not a valid Godot project: ${args.projectPath}`
         );
       }
       const filePath = projectFilePath(args.projectPath, args.filePath);
-      if (!existsSync2(filePath)) {
+      if (!existsSync3(filePath)) {
         return createErrorResponse(
           `File does not exist: ${args.filePath}`
         );
@@ -25960,11 +26046,11 @@ Output: ${stdout}`
       return createErrorResponse("Invalid path.");
     }
     const projectFile = projectGodotFile(args.projectPath);
-    if (!existsSync2(projectFile)) {
+    if (!existsSync3(projectFile)) {
       return createErrorResponse(`Not a valid Godot project: ${args.projectPath}`);
     }
     const scenePath = projectFilePath(args.projectPath, args.scenePath);
-    if (!existsSync2(scenePath)) {
+    if (!existsSync3(scenePath)) {
       return createErrorResponse(`Scene file does not exist: ${args.scenePath}`);
     }
     try {
@@ -26010,11 +26096,11 @@ ${stderr ? "Errors:\n" + stderr : ""}` }]
       return createErrorResponse("Invalid path.");
     }
     const projectFile = projectGodotFile(args.projectPath);
-    if (!existsSync2(projectFile)) {
+    if (!existsSync3(projectFile)) {
       return createErrorResponse(`Not a valid Godot project: ${args.projectPath}`);
     }
     const scenePath = projectFilePath(args.projectPath, args.scenePath);
-    if (!existsSync2(scenePath)) {
+    if (!existsSync3(scenePath)) {
       return createErrorResponse(`Scene file does not exist: ${args.scenePath}`);
     }
     try {
@@ -26081,11 +26167,11 @@ ${stderr ? "Errors:\n" + stderr : ""}` }]
       return createErrorResponse("Invalid path.");
     }
     const projectFile = projectGodotFile(args.projectPath);
-    if (!existsSync2(projectFile)) {
+    if (!existsSync3(projectFile)) {
       return createErrorResponse(`Not a valid Godot project: ${args.projectPath}`);
     }
     try {
-      const content = readFileSync2(projectFile, "utf8");
+      const content = readFileSync3(projectFile, "utf8");
       const sections = parseGodotIni(content);
       return {
         content: [{ type: "text", text: JSON.stringify(sections, null, 2) }]
@@ -26106,11 +26192,11 @@ ${stderr ? "Errors:\n" + stderr : ""}` }]
       return createErrorResponse("Invalid path.");
     }
     const projectFile = projectGodotFile(args.projectPath);
-    if (!existsSync2(projectFile)) {
+    if (!existsSync3(projectFile)) {
       return createErrorResponse(`Not a valid Godot project: ${args.projectPath}`);
     }
     try {
-      let content = readFileSync2(projectFile, "utf8");
+      let content = readFileSync3(projectFile, "utf8");
       const sectionHeader = `[${args.section}]`;
       const keyLine = `${args.key}=${args.value}`;
       const sectionIdx = content.indexOf(sectionHeader);
@@ -26133,7 +26219,7 @@ ${sectionHeader}
 ${keyLine}
 `;
       }
-      writeFileSync(projectFile, content, "utf8");
+      writeFileSync2(projectFile, content, "utf8");
       return {
         content: [{ type: "text", text: `Setting updated: [${args.section}] ${args.key}=${args.value}` }]
       };
@@ -26152,21 +26238,21 @@ ${keyLine}
     if (!validateProjectPath(args.projectPath)) {
       return createErrorResponse("Invalid path.");
     }
-    if (!existsSync2(toWslProjectPath(args.projectPath))) {
+    if (!existsSync3(toWslProjectPath(args.projectPath))) {
       return createErrorResponse(`Directory does not exist: ${args.projectPath}`);
     }
     try {
       const baseDir = args.subdirectory ? projectFilePath(args.projectPath, args.subdirectory) : args.projectPath;
-      if (!existsSync2(baseDir)) {
+      if (!existsSync3(baseDir)) {
         return createErrorResponse(`Subdirectory does not exist: ${args.subdirectory}`);
       }
       const files = [];
       const extensions = args.extensions;
       const scanDir = (dir, relativeTo) => {
-        const entries = readdirSync(dir, { withFileTypes: true });
+        const entries = readdirSync2(dir, { withFileTypes: true });
         for (const entry of entries) {
           if (entry.name.startsWith(".")) continue;
-          const fullPath = join(dir, entry.name);
+          const fullPath = join2(dir, entry.name);
           const relativePath = fullPath.substring(relativeTo.length + 1).replace(/\\/g, "/");
           if (entry.isDirectory()) {
             scanDir(fullPath, relativeTo);
@@ -26291,13 +26377,13 @@ ${keyLine}
     if (!validateProjectPath(args.projectPath) || !validatePath(args.filePath))
       return createErrorResponse("Invalid path.");
     const projectFile = projectGodotFile(args.projectPath);
-    if (!existsSync2(projectFile))
+    if (!existsSync3(projectFile))
       return createErrorResponse(`Not a valid Godot project: ${args.projectPath}`);
     const fullPath = projectFilePath(args.projectPath, args.filePath);
-    if (!existsSync2(fullPath))
+    if (!existsSync3(fullPath))
       return createErrorResponse(`File does not exist: ${args.filePath}`);
     try {
-      const content = readFileSync2(fullPath, "utf8");
+      const content = readFileSync3(fullPath, "utf8");
       return { content: [{ type: "text", text: content }] };
     } catch (error2) {
       return createErrorResponse(`Failed to read file: ${error2?.message || "Unknown error"}`);
@@ -26310,15 +26396,15 @@ ${keyLine}
     if (!validateProjectPath(args.projectPath) || !validatePath(args.filePath))
       return createErrorResponse("Invalid path.");
     const projectFile = projectGodotFile(args.projectPath);
-    if (!existsSync2(projectFile))
+    if (!existsSync3(projectFile))
       return createErrorResponse(`Not a valid Godot project: ${args.projectPath}`);
     try {
       const fullPath = projectFilePath(args.projectPath, args.filePath);
       const parentDir = dirname(fullPath);
-      if (!existsSync2(parentDir)) {
+      if (!existsSync3(parentDir)) {
         mkdirSync(parentDir, { recursive: true });
       }
-      writeFileSync(fullPath, args.content, "utf8");
+      writeFileSync2(fullPath, args.content, "utf8");
       return { content: [{ type: "text", text: `File written: ${args.filePath}` }] };
     } catch (error2) {
       return createErrorResponse(`Failed to write file: ${error2?.message || "Unknown error"}`);
@@ -26331,10 +26417,10 @@ ${keyLine}
     if (!validateProjectPath(args.projectPath) || !validatePath(args.filePath))
       return createErrorResponse("Invalid path.");
     const projectFile = projectGodotFile(args.projectPath);
-    if (!existsSync2(projectFile))
+    if (!existsSync3(projectFile))
       return createErrorResponse(`Not a valid Godot project: ${args.projectPath}`);
     const fullPath = projectFilePath(args.projectPath, args.filePath);
-    if (!existsSync2(fullPath))
+    if (!existsSync3(fullPath))
       return createErrorResponse(`File does not exist: ${args.filePath}`);
     try {
       unlinkSync(fullPath);
@@ -26350,7 +26436,7 @@ ${keyLine}
     if (!validateProjectPath(args.projectPath) || !validatePath(args.directoryPath))
       return createErrorResponse("Invalid path.");
     const projectFile = projectGodotFile(args.projectPath);
-    if (!existsSync2(projectFile))
+    if (!existsSync3(projectFile))
       return createErrorResponse(`Not a valid Godot project: ${args.projectPath}`);
     try {
       const fullPath = projectFilePath(args.projectPath, args.directoryPath);
@@ -26437,11 +26523,11 @@ ${keyLine}
       return createErrorResponse("Invalid path.");
     try {
       const fsProjectPath = toWslProjectPath(args.projectPath);
-      if (!existsSync2(fsProjectPath)) {
+      if (!existsSync3(fsProjectPath)) {
         mkdirSync(fsProjectPath, { recursive: true });
       }
       const projectFile = projectGodotFile(args.projectPath);
-      if (existsSync2(projectFile))
+      if (existsSync3(projectFile))
         return createErrorResponse("A project.godot already exists at this path.");
       const content = `; Engine configuration file.
 ; Generated by Godot MCP.
@@ -26453,7 +26539,7 @@ config_version=5
 config/name="${args.projectName}"
 config/features=PackedStringArray("4.3")
 `;
-      writeFileSync(projectFile, content, "utf8");
+      writeFileSync2(projectFile, content, "utf8");
       return { content: [{ type: "text", text: `Project "${args.projectName}" created at ${args.projectPath}` }] };
     } catch (error2) {
       return createErrorResponse(`Failed to create project: ${error2?.message || "Unknown error"}`);
@@ -26466,10 +26552,10 @@ config/features=PackedStringArray("4.3")
     if (!validateProjectPath(args.projectPath))
       return createErrorResponse("Invalid path.");
     const projectFile = projectGodotFile(args.projectPath);
-    if (!existsSync2(projectFile))
+    if (!existsSync3(projectFile))
       return createErrorResponse(`Not a valid Godot project: ${args.projectPath}`);
     try {
-      let content = readFileSync2(projectFile, "utf8");
+      let content = readFileSync3(projectFile, "utf8");
       if (args.action === "list") {
         const autoloads = {};
         const autoloadMatch = content.match(/\[autoload\]([\s\S]*?)(?=\n\[|$)/);
@@ -26485,13 +26571,13 @@ config/features=PackedStringArray("4.3")
           return createErrorResponse("name and path are required for add action.");
         const autoloadLine = `${args.name}="*${args.path}"`;
         content = addGodotIniSectionLine(content, "autoload", autoloadLine, args.name);
-        writeFileSync(projectFile, content, "utf8");
+        writeFileSync2(projectFile, content, "utf8");
         return { content: [{ type: "text", text: `Autoload "${args.name}" added: ${args.path}` }] };
       } else if (args.action === "remove") {
         if (!args.name)
           return createErrorResponse("name is required for remove action.");
         content = removeGodotIniSectionLine(content, "autoload", args.name);
-        writeFileSync(projectFile, content, "utf8");
+        writeFileSync2(projectFile, content, "utf8");
         return { content: [{ type: "text", text: `Autoload "${args.name}" removed.` }] };
       }
       return createErrorResponse('Invalid action. Use "list", "add", or "remove".');
@@ -26506,10 +26592,10 @@ config/features=PackedStringArray("4.3")
     if (!validateProjectPath(args.projectPath))
       return createErrorResponse("Invalid path.");
     const projectFile = projectGodotFile(args.projectPath);
-    if (!existsSync2(projectFile))
+    if (!existsSync3(projectFile))
       return createErrorResponse(`Not a valid Godot project: ${args.projectPath}`);
     try {
-      let content = readFileSync2(projectFile, "utf8");
+      let content = readFileSync3(projectFile, "utf8");
       if (args.action === "list") {
         const sections = parseGodotIni(content);
         const actions = sections["input"] || {};
@@ -26534,14 +26620,14 @@ ${inputLine}`);
 ${inputLine}
 `;
         }
-        writeFileSync(projectFile, content, "utf8");
+        writeFileSync2(projectFile, content, "utf8");
         return { content: [{ type: "text", text: `Input action "${args.actionName}" added.` }] };
       } else if (args.action === "remove") {
         if (!args.actionName)
           return createErrorResponse("actionName is required for remove action.");
         const pattern = new RegExp(`\\n?${args.actionName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*=.*\\n?`, "g");
         content = content.replace(pattern, "\n");
-        writeFileSync(projectFile, content, "utf8");
+        writeFileSync2(projectFile, content, "utf8");
         return { content: [{ type: "text", text: `Input action "${args.actionName}" removed.` }] };
       }
       return createErrorResponse('Invalid action. Use "list", "add", or "remove".');
@@ -26612,14 +26698,14 @@ ${inputLine}
     if (!validateProjectPath(args.projectPath))
       return createErrorResponse("Invalid path.");
     const projectFile = projectGodotFile(args.projectPath);
-    if (!existsSync2(projectFile))
+    if (!existsSync3(projectFile))
       return createErrorResponse(`Not a valid Godot project: ${args.projectPath}`);
     const presetsFile = projectFilePath(args.projectPath, "export_presets.cfg");
     try {
       if (args.action === "list") {
-        if (!existsSync2(presetsFile))
+        if (!existsSync3(presetsFile))
           return { content: [{ type: "text", text: JSON.stringify({ presets: [] }, null, 2) }] };
-        const content = readFileSync2(presetsFile, "utf8");
+        const content = readFileSync3(presetsFile, "utf8");
         const presets = [];
         const nameMatches = content.matchAll(/name="([^"]+)"/g);
         const platformMatches = content.matchAll(/platform="([^"]+)"/g);
@@ -26640,19 +26726,19 @@ name="${args.name}"
 platform="${args.platform}"
 runnable=${runnable}
 `;
-        let content = existsSync2(presetsFile) ? readFileSync2(presetsFile, "utf8") : "";
+        let content = existsSync3(presetsFile) ? readFileSync3(presetsFile, "utf8") : "";
         content += presetBlock;
-        writeFileSync(presetsFile, content, "utf8");
+        writeFileSync2(presetsFile, content, "utf8");
         return { content: [{ type: "text", text: `Export preset "${args.name}" added for platform "${args.platform}".` }] };
       } else if (args.action === "remove") {
         if (!args.name)
           return createErrorResponse("name is required for remove action.");
-        if (!existsSync2(presetsFile))
+        if (!existsSync3(presetsFile))
           return createErrorResponse("No export_presets.cfg file found.");
-        let content = readFileSync2(presetsFile, "utf8");
+        let content = readFileSync3(presetsFile, "utf8");
         const pattern = new RegExp(`\\[preset\\.[^\\]]+\\]\\s*\\n[\\s\\S]*?name="${args.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"[\\s\\S]*?(?=\\[preset\\.|$)`, "g");
         content = content.replace(pattern, "");
-        writeFileSync(presetsFile, content, "utf8");
+        writeFileSync2(presetsFile, content, "utf8");
         return { content: [{ type: "text", text: `Export preset "${args.name}" removed.` }] };
       }
       return createErrorResponse('Invalid action. Use "list", "add", or "remove".');
@@ -26872,7 +26958,7 @@ runnable=${runnable}
     if (!validateProjectPath(args.projectPath))
       return createErrorResponse("Invalid project path.");
     const projectFile = projectGodotFile(args.projectPath);
-    if (!existsSync2(projectFile))
+    if (!existsSync3(projectFile))
       return createErrorResponse(`Not a valid Godot project: ${args.projectPath}`);
     if (!this.godotPath) {
       await this.detectGodotPath();
@@ -27459,13 +27545,13 @@ Output: ${stdout || args.outputPath}` }] };
     if (!args.projectPath || !args.filePath || !args.newPath) return createErrorResponse("projectPath, filePath, and newPath are required.");
     if (!validateProjectPath(args.projectPath) || !validatePath(args.filePath) || !validatePath(args.newPath)) return createErrorResponse("Invalid path.");
     const projectFile = projectGodotFile(args.projectPath);
-    if (!existsSync2(projectFile)) return createErrorResponse(`Not a valid Godot project: ${args.projectPath}`);
+    if (!existsSync3(projectFile)) return createErrorResponse(`Not a valid Godot project: ${args.projectPath}`);
     const srcFull = projectFilePath(args.projectPath, args.filePath);
     const dstFull = projectFilePath(args.projectPath, args.newPath);
-    if (!existsSync2(srcFull)) return createErrorResponse(`File not found: ${args.filePath}`);
+    if (!existsSync3(srcFull)) return createErrorResponse(`File not found: ${args.filePath}`);
     try {
       const dstDir = dirname(dstFull);
-      if (!existsSync2(dstDir)) mkdirSync(dstDir, { recursive: true });
+      if (!existsSync3(dstDir)) mkdirSync(dstDir, { recursive: true });
       renameSync(srcFull, dstFull);
       return { content: [{ type: "text", text: `Renamed ${args.filePath} \u2192 ${args.newPath}` }] };
     } catch (error2) {
@@ -27485,11 +27571,11 @@ Output: ${stdout || args.outputPath}` }] };
     if (!args.projectPath || !args.scriptPath) return createErrorResponse("projectPath and scriptPath are required.");
     if (!validateProjectPath(args.projectPath) || !validatePath(args.scriptPath)) return createErrorResponse("Invalid path.");
     const projectFile = projectGodotFile(args.projectPath);
-    if (!existsSync2(projectFile)) return createErrorResponse(`Not a valid Godot project: ${args.projectPath}`);
+    if (!existsSync3(projectFile)) return createErrorResponse(`Not a valid Godot project: ${args.projectPath}`);
     try {
       const fullPath = projectFilePath(args.projectPath, args.scriptPath);
       const dir = dirname(fullPath);
-      if (!existsSync2(dir)) mkdirSync(dir, { recursive: true });
+      if (!existsSync3(dir)) mkdirSync(dir, { recursive: true });
       const isCSharp = args.scriptPath.toLowerCase().endsWith(".cs");
       let source = args.source;
       if (!source) {
@@ -27504,7 +27590,7 @@ Output: ${stdout || args.outputPath}` }] };
           methods: Array.isArray(args.methods) ? args.methods : []
         });
       }
-      writeFileSync(fullPath, source, "utf8");
+      writeFileSync2(fullPath, source, "utf8");
       return { content: [{ type: "text", text: `Script created at ${args.scriptPath}` }] };
     } catch (error2) {
       return createErrorResponse(`create_script failed: ${error2?.message || "Unknown error"}`);
@@ -27530,9 +27616,9 @@ Output: ${stdout || args.outputPath}` }] };
     if (!args.projectPath || !args.action) return createErrorResponse("projectPath and action are required.");
     if (!validateProjectPath(args.projectPath)) return createErrorResponse("Invalid path.");
     const projectFile = projectGodotFile(args.projectPath);
-    if (!existsSync2(projectFile)) return createErrorResponse(`Not a valid Godot project: ${args.projectPath}`);
+    if (!existsSync3(projectFile)) return createErrorResponse(`Not a valid Godot project: ${args.projectPath}`);
     try {
-      let content = readFileSync2(projectFile, "utf8");
+      let content = readFileSync3(projectFile, "utf8");
       if (args.action === "list") {
         const layerRegex = /layer_names\/([\w_]+)\/layer_(\d+)="([^"]+)"/g;
         const layers = [];
@@ -27553,7 +27639,7 @@ Output: ${stdout || args.outputPath}` }] };
           content = content.replace("[layer_names]", `[layer_names]
 ${settingLine}`);
         }
-        writeFileSync(projectFile, content, "utf8");
+        writeFileSync2(projectFile, content, "utf8");
         return { content: [{ type: "text", text: `Layer set: ${settingLine}` }] };
       }
       return createErrorResponse(`Unknown action: ${args.action}`);
@@ -27566,9 +27652,9 @@ ${settingLine}`);
     if (!args.projectPath || !args.action) return createErrorResponse("projectPath and action are required.");
     if (!validateProjectPath(args.projectPath)) return createErrorResponse("Invalid path.");
     const projectFile = projectGodotFile(args.projectPath);
-    if (!existsSync2(projectFile)) return createErrorResponse(`Not a valid Godot project: ${args.projectPath}`);
+    if (!existsSync3(projectFile)) return createErrorResponse(`Not a valid Godot project: ${args.projectPath}`);
     try {
-      let content = readFileSync2(projectFile, "utf8");
+      let content = readFileSync3(projectFile, "utf8");
       if (args.action === "list") {
         const pluginRegex = /(\w+)\/enabled=true/g;
         const plugins = [];
@@ -27578,8 +27664,8 @@ ${settingLine}`);
         }
         const addonsDir = projectFilePath(args.projectPath, "addons");
         const available = [];
-        if (existsSync2(addonsDir)) {
-          const entries = readdirSync(addonsDir, { withFileTypes: true });
+        if (existsSync3(addonsDir)) {
+          const entries = readdirSync2(addonsDir, { withFileTypes: true });
           for (const e of entries) {
             if (e.isDirectory()) available.push(e.name);
           }
@@ -27597,7 +27683,7 @@ ${settingLine}`);
           content = content.replace("[editor_plugins]", `[editor_plugins]
 ${key}=${val}`);
         }
-        writeFileSync(projectFile, content, "utf8");
+        writeFileSync2(projectFile, content, "utf8");
         return { content: [{ type: "text", text: `Plugin ${args.pluginName} ${args.action}d.` }] };
       }
       return createErrorResponse(`Unknown action: ${args.action}`);
@@ -27610,16 +27696,16 @@ ${key}=${val}`);
     if (!args.projectPath || !args.shaderPath || !args.action) return createErrorResponse("projectPath, shaderPath, and action are required.");
     if (!validateProjectPath(args.projectPath) || !validatePath(args.shaderPath)) return createErrorResponse("Invalid path.");
     const projectFile = projectGodotFile(args.projectPath);
-    if (!existsSync2(projectFile)) return createErrorResponse(`Not a valid Godot project: ${args.projectPath}`);
+    if (!existsSync3(projectFile)) return createErrorResponse(`Not a valid Godot project: ${args.projectPath}`);
     const fullPath = projectFilePath(args.projectPath, args.shaderPath);
     try {
       if (args.action === "read") {
-        if (!existsSync2(fullPath)) return createErrorResponse(`Shader not found: ${args.shaderPath}`);
-        const source = readFileSync2(fullPath, "utf8");
+        if (!existsSync3(fullPath)) return createErrorResponse(`Shader not found: ${args.shaderPath}`);
+        const source = readFileSync3(fullPath, "utf8");
         return { content: [{ type: "text", text: source }] };
       } else if (args.action === "create") {
         const dir = dirname(fullPath);
-        if (!existsSync2(dir)) mkdirSync(dir, { recursive: true });
+        if (!existsSync3(dir)) mkdirSync(dir, { recursive: true });
         let source = args.source;
         if (!source) {
           const type = args.shaderType || "spatial";
@@ -27630,7 +27716,7 @@ void fragment() {
 }
 `;
         }
-        writeFileSync(fullPath, source, "utf8");
+        writeFileSync2(fullPath, source, "utf8");
         return { content: [{ type: "text", text: `Shader created at ${args.shaderPath}` }] };
       }
       return createErrorResponse(`Unknown action: ${args.action}`);
@@ -27651,9 +27737,9 @@ void fragment() {
     if (!args.projectPath || !args.scenePath) return createErrorResponse("projectPath and scenePath are required.");
     if (!validateProjectPath(args.projectPath)) return createErrorResponse("Invalid path.");
     const projectFile = projectGodotFile(args.projectPath);
-    if (!existsSync2(projectFile)) return createErrorResponse(`Not a valid Godot project: ${args.projectPath}`);
+    if (!existsSync3(projectFile)) return createErrorResponse(`Not a valid Godot project: ${args.projectPath}`);
     try {
-      let content = readFileSync2(projectFile, "utf8");
+      let content = readFileSync3(projectFile, "utf8");
       const resPath = args.scenePath.startsWith("res://") ? args.scenePath : `res://${args.scenePath}`;
       const settingLine = `run/main_scene="${resPath}"`;
       const existingRegex = /run\/main_scene="[^"]*"/;
@@ -27672,7 +27758,7 @@ ${settingLine}
 `;
         }
       }
-      writeFileSync(projectFile, content, "utf8");
+      writeFileSync2(projectFile, content, "utf8");
       return { content: [{ type: "text", text: `Main scene set to ${resPath}` }] };
     } catch (error2) {
       return createErrorResponse(`set_main_scene failed: ${error2?.message || "Unknown error"}`);
@@ -27698,9 +27784,9 @@ ${settingLine}
     if (!args.projectPath || !args.action) return createErrorResponse("projectPath and action are required.");
     if (!validateProjectPath(args.projectPath)) return createErrorResponse("Invalid path.");
     const projectFile = projectGodotFile(args.projectPath);
-    if (!existsSync2(projectFile)) return createErrorResponse(`Not a valid Godot project: ${args.projectPath}`);
+    if (!existsSync3(projectFile)) return createErrorResponse(`Not a valid Godot project: ${args.projectPath}`);
     try {
-      let content = readFileSync2(projectFile, "utf8");
+      let content = readFileSync3(projectFile, "utf8");
       if (args.action === "list") {
         const match = content.match(/translations=PackedStringArray\(([^)]*)\)/);
         const translations = match ? match[1].split(",").map((s) => s.trim().replace(/"/g, "")).filter(Boolean) : [];
@@ -27719,13 +27805,13 @@ ${settingLine}
 
 translations=PackedStringArray("${resPath}")`);
         }
-        writeFileSync(projectFile, content, "utf8");
+        writeFileSync2(projectFile, content, "utf8");
         return { content: [{ type: "text", text: `Translation added: ${resPath}` }] };
       } else if (args.action === "remove") {
         if (!args.translationPath) return createErrorResponse("translationPath is required.");
         const resPath = args.translationPath.startsWith("res://") ? args.translationPath : `res://${args.translationPath}`;
         content = content.replace(new RegExp(`,?\\s*"${resPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"`), "");
-        writeFileSync(projectFile, content, "utf8");
+        writeFileSync2(projectFile, content, "utf8");
         return { content: [{ type: "text", text: `Translation removed: ${resPath}` }] };
       }
       return createErrorResponse(`Unknown action: ${args.action}`);
@@ -27912,16 +27998,16 @@ translations=PackedStringArray("${resPath}")`);
     if (!args.projectPath || !args.action) return createErrorResponse("projectPath and action are required.");
     if (!validateProjectPath(args.projectPath)) return createErrorResponse("Invalid path.");
     const projectFile = projectGodotFile(args.projectPath);
-    if (!existsSync2(projectFile)) return createErrorResponse(`Not a valid Godot project: ${args.projectPath}`);
+    if (!existsSync3(projectFile)) return createErrorResponse(`Not a valid Godot project: ${args.projectPath}`);
     const workflowDir = projectFilePath(args.projectPath, ".github", "workflows");
-    const workflowPath = join(workflowDir, "godot-export.yml");
+    const workflowPath = join2(workflowDir, "godot-export.yml");
     try {
       if (args.action === "read") {
-        if (!existsSync2(workflowPath)) return createErrorResponse("No workflow file found at .github/workflows/godot-export.yml");
-        const content = readFileSync2(workflowPath, "utf8");
+        if (!existsSync3(workflowPath)) return createErrorResponse("No workflow file found at .github/workflows/godot-export.yml");
+        const content = readFileSync3(workflowPath, "utf8");
         return { content: [{ type: "text", text: content }] };
       } else if (args.action === "create") {
-        if (!existsSync2(workflowDir)) mkdirSync(workflowDir, { recursive: true });
+        if (!existsSync3(workflowDir)) mkdirSync(workflowDir, { recursive: true });
         const godotVersion = args.godotVersion || "4.3-stable";
         const platforms = args.platforms || ["linux"];
         const exportSteps = platforms.map((p) => `      - name: Export ${p}
@@ -27949,7 +28035,7 @@ ${exportSteps}
           name: game-builds
           path: build/
 `;
-        writeFileSync(workflowPath, workflow, "utf8");
+        writeFileSync2(workflowPath, workflow, "utf8");
         return { content: [{ type: "text", text: `CI pipeline created at .github/workflows/godot-export.yml for platforms: ${platforms.join(", ")}` }] };
       }
       return createErrorResponse(`Unknown action: ${args.action}`);
@@ -27962,12 +28048,12 @@ ${exportSteps}
     if (!args.projectPath || !args.action) return createErrorResponse("projectPath and action are required.");
     if (!validateProjectPath(args.projectPath)) return createErrorResponse("Invalid path.");
     const projectFile = projectGodotFile(args.projectPath);
-    if (!existsSync2(projectFile)) return createErrorResponse(`Not a valid Godot project: ${args.projectPath}`);
+    if (!existsSync3(projectFile)) return createErrorResponse(`Not a valid Godot project: ${args.projectPath}`);
     const dockerfilePath = projectFilePath(args.projectPath, "Dockerfile");
     try {
       if (args.action === "read") {
-        if (!existsSync2(dockerfilePath)) return createErrorResponse("No Dockerfile found in project root.");
-        const content = readFileSync2(dockerfilePath, "utf8");
+        if (!existsSync3(dockerfilePath)) return createErrorResponse("No Dockerfile found in project root.");
+        const content = readFileSync3(dockerfilePath, "utf8");
         return { content: [{ type: "text", text: content }] };
       } else if (args.action === "create") {
         const godotVersion = args.godotVersion || "4.3-stable";
@@ -27998,7 +28084,7 @@ COPY . .
 RUN mkdir -p build
 CMD ["godot", "--headless", "--export-release", "${exportPreset}", "build/game"]
 `;
-        writeFileSync(dockerfilePath, dockerfile, "utf8");
+        writeFileSync2(dockerfilePath, dockerfile, "utf8");
         return { content: [{ type: "text", text: `Dockerfile created for headless Godot export (preset: ${exportPreset})` }] };
       }
       return createErrorResponse(`Unknown action: ${args.action}`);
@@ -28031,7 +28117,7 @@ CMD ["godot", "--headless", "--export-release", "${exportPreset}", "build/game"]
         }
       }
       const projectFile = projectGodotFile(args.projectPath);
-      if (!existsSync2(projectFile)) {
+      if (!existsSync3(projectFile)) {
         return createErrorResponse(
           `Not a valid Godot project: ${args.projectPath}`
         );

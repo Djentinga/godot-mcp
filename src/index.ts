@@ -48,6 +48,7 @@ import {
 } from './utils.js';
 import { ToolFilter, type ToolDef } from './tool-filter.js';
 import { buildGdScriptTemplate, buildCSharpScriptTemplate } from './script-templates.js';
+import { guardUids, type UidReport } from './uid-guard.js';
 
 // Check if debug mode is enabled
 const DEBUG_MODE: boolean = process.env.DEBUG === 'true';
@@ -984,7 +985,7 @@ class GodotServer {
         },
         {
           name: 'build_project',
-          description: 'Headless editor pass that builds C# solutions and regenerates .uid files',
+          description: 'Headless editor pass: builds C#, writes new .uid files, keeps existing UIDs',
           tags: ['editor', 'csharp'],
           inputSchema: {
             type: 'object',
@@ -3999,14 +4000,16 @@ class GodotServer {
   /**
    * Handle the build_project tool — headless editor run that builds C# solutions
    * and (as a side effect of the editor startup) re-imports the project, which
-   * regenerates .uid sidecars for newly added scripts. Runs to completion and
-   * returns captured stdout/stderr.
+   * writes .uid sidecars for newly added scripts. The run is bracketed by
+   * guardUids, so a UID the project already has cannot change. Runs to
+   * completion and returns the build issues plus the sidecars created/restored.
    */
   private async handleBuildProject(args: any) {
     args = normalizeParameters(args);
     if (!args.projectPath) return createErrorResponse('Project path is required');
     if (!validateProjectPath(args.projectPath)) return createErrorResponse('Invalid project path');
 
+    let uids: UidReport | undefined;
     try {
       if (!this.godotPath) {
         await this.detectGodotPath();
@@ -4029,10 +4032,14 @@ class GodotServer {
       ];
 
       this.logDebug(`Building Godot project: ${this.godotPath} ${cmdArgs.join(' ')}`);
-      const { stdout, stderr } = await execFileAsync(this.godotPath!, cmdArgs, {
-        timeout: 300_000,
-        maxBuffer: 16 * 1024 * 1024,
-      });
+      const { stdout, stderr } = await guardUids(
+        dirname(projectFile),
+        () => execFileAsync(this.godotPath!, cmdArgs, {
+          timeout: 300_000,
+          maxBuffer: 16 * 1024 * 1024,
+        }),
+        report => { uids = report; },
+      );
 
       return {
         content: [
@@ -4041,6 +4048,7 @@ class GodotServer {
             text: JSON.stringify({
               message: 'Build completed',
               issues: summarizeBuildOutput(stdout, stderr),
+              uids,
             }, null, 2),
           },
         ],
@@ -4050,8 +4058,9 @@ class GodotServer {
       const stderr = typeof error?.stderr === 'string' ? error.stderr : '';
       const msg = error instanceof Error ? error.message : 'Unknown error';
       const issues = summarizeBuildOutput(stdout, stderr);
+      const restored = uids?.restored.length ? `\nUIDs put back: ${uids.restored.join(', ')}` : '';
       return createErrorResponse(
-        `Build failed: ${msg}\n${issues.length ? issues.join('\n') : `--- stdout tail ---\n${stdout.slice(-4000)}`}`
+        `Build failed: ${msg}\n${issues.length ? issues.join('\n') : `--- stdout tail ---\n${stdout.slice(-4000)}`}${restored}`
       );
     }
   }
