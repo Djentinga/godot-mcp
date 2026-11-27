@@ -20980,6 +20980,27 @@ ${stderr}`.split("\n")) {
   const issues = [...seen];
   return issues.length > cap ? [...issues.slice(0, cap), `... ${issues.length - cap} more`] : issues;
 }
+var BUILD_FINISHED_MARKER = "[ DONE ] dotnet_build_project";
+var BUILD_FAILED_MARKER = /build callback failed/i;
+var FIRST_NTSTATUS_ERROR = 3221225472;
+var CRASH_SIGNALS = /* @__PURE__ */ new Set(["SIGSEGV", "SIGABRT", "SIGBUS", "SIGILL", "SIGFPE"]);
+function isCrashExit(exit) {
+  if (exit.killed) return false;
+  if (typeof exit.code === "number") return exit.code >= FIRST_NTSTATUS_ERROR;
+  return typeof exit.signal === "string" && CRASH_SIGNALS.has(exit.signal);
+}
+function describeProcessExit(exit) {
+  if (typeof exit.code === "number") {
+    return exit.code >= FIRST_NTSTATUS_ERROR ? `0x${exit.code.toString(16).toUpperCase()}` : String(exit.code);
+  }
+  return exit.signal ?? String(exit.code ?? "unknown");
+}
+function crashedAfterFinishedBuild(exit, stdout, stderr) {
+  if (!isCrashExit(exit)) return false;
+  const output = `${stdout}
+${stderr}`.replace(/\x1b\[[0-9;]*m/g, "");
+  return output.includes(BUILD_FINISHED_MARKER) && !BUILD_FAILED_MARKER.test(output);
+}
 function addGodotIniSectionLine(content, section, line, key) {
   const newline = detectNewline(content);
   const parsed = splitGodotIniLines(content);
@@ -25121,6 +25142,16 @@ Output: ${stdout}` }] };
       );
     }
   }
+  buildCompleted(result) {
+    return {
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({ message: "Build completed", ...result }, null, 2)
+        }
+      ]
+    };
+  }
   /**
    * Handle the build_project tool — headless editor run that builds C# solutions
    * and (as a side effect of the editor startup) re-imports the project, which
@@ -25161,23 +25192,19 @@ Output: ${stdout}` }] };
           uids = report;
         }
       );
-      return {
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify({
-              message: "Build completed",
-              issues: summarizeBuildOutput(stdout, stderr),
-              uids
-            }, null, 2)
-          }
-        ]
-      };
+      return this.buildCompleted({ issues: summarizeBuildOutput(stdout, stderr), uids });
     } catch (error2) {
       const stdout = typeof error2?.stdout === "string" ? error2.stdout : "";
       const stderr = typeof error2?.stderr === "string" ? error2.stderr : "";
       const msg = error2 instanceof Error ? error2.message : "Unknown error";
       const issues = summarizeBuildOutput(stdout, stderr);
+      if (error2 && crashedAfterFinishedBuild(error2, stdout, stderr)) {
+        return this.buildCompleted({
+          note: `Godot crashed while exiting (${describeProcessExit(error2)}), after the build had finished.`,
+          issues,
+          uids
+        });
+      }
       const restored = uids?.restored.length ? `
 UIDs put back: ${uids.restored.join(", ")}` : "";
       return createErrorResponse(

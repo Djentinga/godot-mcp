@@ -20,6 +20,8 @@ import {
   parseInteractionPort,
   appendCappedLines,
   summarizeBuildOutput,
+  crashedAfterFinishedBuild,
+  describeProcessExit,
 } from '../src/utils.js';
 
 describe('PARAMETER_MAPPINGS', () => {
@@ -529,6 +531,66 @@ describe('summarizeBuildOutput', () => {
       'f.cs(1,1): warning CS0168: unused',
       '... 3 more',
     ]);
+  });
+});
+
+describe('crashedAfterFinishedBuild', () => {
+  // Cut from real Godot 4.7.2 runs on Windows, colour codes and carriage returns kept.
+  const buildDone = [
+    '[  83% ] \x1b[90m\x1b[1mloading_editor_layout\x1b[22m | Editor layout ready.\x1b[39m\x1b[0m\r',
+    '\x1b[92m[ DONE ]\x1b[39m \x1b[1mloading_editor_layout\x1b[22m\r',
+    '\x1b[0m\r',
+    '\x1b[92m[ DONE ]\x1b[39m \x1b[1mdotnet_build_project\x1b[22m\r',
+    '\x1b[0m\r',
+  ].join('\n');
+  const crashStdout = `${buildDone}\nUnloading assembly load context...\r\nAssembly load context unloaded successfully.\r\n`;
+  const crashStderr = [
+    'ERROR: Plugin is not attached to debugger.\r',
+    '   at: is_active (editor/debugger/editor_debugger_plugin.cpp:102)\r',
+  ].join('\n');
+  const failedStderr = [
+    'ERROR: An EditorPlugin build callback failed.\r',
+    '   at: call_build (editor/editor_node.cpp:7678)\r',
+    'ERROR: Command line option --build-solutions was passed, but the build callback failed. Aborting.\r',
+    '   at: iteration (main/main.cpp:5191)\r',
+  ].join('\n');
+  const accessViolation = { code: 0xc0000005, signal: null, killed: false };
+
+  it('accepts a Windows crash after the build finished', () => {
+    expect(crashedAfterFinishedBuild(accessViolation, crashStdout, crashStderr)).toBe(true);
+  });
+
+  it('accepts a crash signal after the build finished', () => {
+    expect(crashedAfterFinishedBuild({ code: null, signal: 'SIGSEGV', killed: false }, crashStdout, '')).toBe(true);
+  });
+
+  it('rejects a failed build, which prints the done marker too', () => {
+    expect(crashedAfterFinishedBuild({ code: 1, signal: null, killed: false }, buildDone, failedStderr)).toBe(false);
+  });
+
+  it('rejects a crash during a failed build', () => {
+    expect(crashedAfterFinishedBuild(accessViolation, buildDone, failedStderr)).toBe(false);
+  });
+
+  it('rejects a crash before the build finished', () => {
+    const stdout = '[   0% ] \x1b[90m\x1b[1mdotnet_build_project\x1b[22m | Building project\x1b[39m\x1b[0m\r\n';
+    expect(crashedAfterFinishedBuild(accessViolation, stdout, '')).toBe(false);
+  });
+
+  it('rejects a timeout kill and an overflowing buffer', () => {
+    expect(crashedAfterFinishedBuild({ code: null, signal: 'SIGTERM', killed: true }, crashStdout, '')).toBe(false);
+    expect(crashedAfterFinishedBuild({ code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' }, crashStdout, '')).toBe(false);
+  });
+});
+
+describe('describeProcessExit', () => {
+  it('writes a Windows crash code in hex', () => {
+    expect(describeProcessExit({ code: 3221225477 })).toBe('0xC0000005');
+  });
+
+  it('names the signal, or the plain exit code', () => {
+    expect(describeProcessExit({ code: null, signal: 'SIGSEGV' })).toBe('SIGSEGV');
+    expect(describeProcessExit({ code: 1 })).toBe('1');
   });
 });
 

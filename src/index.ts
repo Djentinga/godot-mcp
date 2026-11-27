@@ -44,6 +44,8 @@ import {
   parseInteractionPort,
   appendCappedLines,
   summarizeBuildOutput,
+  crashedAfterFinishedBuild,
+  describeProcessExit,
   type OperationParams,
 } from './utils.js';
 import { ToolFilter, type ToolDef } from './tool-filter.js';
@@ -3997,6 +3999,17 @@ class GodotServer {
     }
   }
 
+  private buildCompleted(result: { note?: string; issues: string[]; uids?: UidReport }) {
+    return {
+      content: [
+        {
+          type: 'text',
+          text: JSON.stringify({ message: 'Build completed', ...result }, null, 2),
+        },
+      ],
+    };
+  }
+
   /**
    * Handle the build_project tool — headless editor run that builds C# solutions
    * and (as a side effect of the editor startup) re-imports the project, which
@@ -4041,23 +4054,19 @@ class GodotServer {
         report => { uids = report; },
       );
 
-      return {
-        content: [
-          {
-            type: 'text',
-            text: JSON.stringify({
-              message: 'Build completed',
-              issues: summarizeBuildOutput(stdout, stderr),
-              uids,
-            }, null, 2),
-          },
-        ],
-      };
+      return this.buildCompleted({ issues: summarizeBuildOutput(stdout, stderr), uids });
     } catch (error: any) {
       const stdout = typeof error?.stdout === 'string' ? error.stdout : '';
       const stderr = typeof error?.stderr === 'string' ? error.stderr : '';
       const msg = error instanceof Error ? error.message : 'Unknown error';
       const issues = summarizeBuildOutput(stdout, stderr);
+      if (error && crashedAfterFinishedBuild(error, stdout, stderr)) {
+        return this.buildCompleted({
+          note: `Godot crashed while exiting (${describeProcessExit(error)}), after the build had finished.`,
+          issues,
+          uids,
+        });
+      }
       const restored = uids?.restored.length ? `\nUIDs put back: ${uids.restored.join(', ')}` : '';
       return createErrorResponse(
         `Build failed: ${msg}\n${issues.length ? issues.join('\n') : `--- stdout tail ---\n${stdout.slice(-4000)}`}${restored}`

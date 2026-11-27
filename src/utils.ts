@@ -394,6 +394,47 @@ export function summarizeBuildOutput(stdout: string, stderr: string, cap = 50): 
     : issues;
 }
 
+/** How a child process ended, as Node's `execFile` error reports it. */
+export interface ProcessExit {
+  code?: number | string | null;
+  signal?: string | null;
+  killed?: boolean;
+}
+
+const BUILD_FINISHED_MARKER = '[ DONE ] dotnet_build_project';
+const BUILD_FAILED_MARKER = /build callback failed/i;
+/** Windows reports a crash as an NTSTATUS error code, such as 0xC0000005 for an access violation. */
+const FIRST_NTSTATUS_ERROR = 0xc0000000;
+const CRASH_SIGNALS = new Set(['SIGSEGV', 'SIGABRT', 'SIGBUS', 'SIGILL', 'SIGFPE']);
+
+/** True when the process died from a crash, not from an exit code it chose or a kill by timeout. */
+export function isCrashExit(exit: ProcessExit): boolean {
+  if (exit.killed) return false;
+  if (typeof exit.code === 'number') return exit.code >= FIRST_NTSTATUS_ERROR;
+  return typeof exit.signal === 'string' && CRASH_SIGNALS.has(exit.signal);
+}
+
+/** `0xC0000005` for a Windows crash code, otherwise the signal or the plain exit code. */
+export function describeProcessExit(exit: ProcessExit): string {
+  if (typeof exit.code === 'number') {
+    return exit.code >= FIRST_NTSTATUS_ERROR ? `0x${exit.code.toString(16).toUpperCase()}` : String(exit.code);
+  }
+  return exit.signal ?? String(exit.code ?? 'unknown');
+}
+
+/**
+ * True when a `--build-solutions` run finished its C# build and Godot then
+ * crashed while shutting down. The editor can crash on exit after it reloads
+ * rebuilt assemblies, which says nothing about the build. A failed build is
+ * told apart by its own exit code and Godot's "build callback failed" line;
+ * the done marker alone proves nothing, since a failed build prints it too.
+ */
+export function crashedAfterFinishedBuild(exit: ProcessExit, stdout: string, stderr: string): boolean {
+  if (!isCrashExit(exit)) return false;
+  const output = `${stdout}\n${stderr}`.replace(/\x1b\[[0-9;]*m/g, '');
+  return output.includes(BUILD_FINISHED_MARKER) && !BUILD_FAILED_MARKER.test(output);
+}
+
 export function addGodotIniSectionLine(content: string, section: string, line: string, key: string): string {
   const newline = detectNewline(content);
   const parsed = splitGodotIniLines(content);
